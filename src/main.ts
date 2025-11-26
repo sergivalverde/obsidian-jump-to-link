@@ -33,6 +33,7 @@ export default class JumpToLink extends Plugin {
     mode: VIEW_MODE
     currentCursor: CursorState = {};
     cursorBeforeJump: CursorState = {};
+    visibleViews: Map<string, { view: View, mode: VIEW_MODE }> = new Map();  // Track all visible views
 
     async onload() {
         this.settings = await this.loadData() || new Settings();
@@ -77,7 +78,7 @@ export default class JumpToLink extends Plugin {
             return;
         }
 
-        const activeViewOfType = app.workspace.getActiveViewOfType(MarkdownView)
+        const activeViewOfType = this.app.workspace.getActiveViewOfType(MarkdownView)
         const currentView = this.currentView = activeViewOfType.leaf.view;
         const mode = this.mode = this.getMode(this.currentView);
         this.contentElement = activeViewOfType.contentEl
@@ -92,6 +93,12 @@ export default class JumpToLink extends Plugin {
                 this.cmEditor = (<{ editor?: { cm: EditorView } }>currentView).editor.cm;
                 break;
         }
+
+        // Populate visibleViews with all currently visible markdown views
+        this.visibleViews.clear();
+        this.getAllVisibleMarkdownViews().forEach(({ view, contentEl, mode }) => {
+            this.visibleViews.set(view.getViewType() + '-' + view.containerEl.id, { view, mode });
+        });
 
         switch (type) {
             case "link":
@@ -122,42 +129,121 @@ export default class JumpToLink extends Plugin {
 
     }
 
+    getAllVisibleMarkdownViews(): Array<{ view: View, contentEl: HTMLElement, mode: VIEW_MODE }> {
+        const visibleViews: Array<{ view: View, contentEl: HTMLElement, mode: VIEW_MODE }> = [];
+
+        // Get all leaves in the workspace
+        this.app.workspace.iterateAllLeaves(leaf => {
+            if (leaf.view instanceof MarkdownView) {
+                const mode = this.getMode(leaf.view);
+                visibleViews.push({
+                    view: leaf.view,
+                    contentEl: (leaf.view as any).contentEl,
+                    mode: mode
+                });
+            }
+        });
+
+        return visibleViews;
+    }
+
     handleJumpToLink = () => {
         const {settings: {letters} } = this
 
-        const { mode, currentView } = this;
+        const allLinkHints: LinkHintBase[] = [];
+        const allLinkHintHtmlElements: HTMLElement[] = [];
+        const viewIdMap: Map<string, View> = new Map();  // Map viewId to view for later focus switching
 
-        switch (mode) {
-            case VIEW_MODE.LEGACY: {
-                const cmEditor = this.cmEditor as Editor;
-                const sourceLinkHints = new LegacySourceLinkProcessor(cmEditor, letters).init();
-                this.handleActions(sourceLinkHints);
-                break;
+        // Collect hints from all visible views
+        this.visibleViews.forEach(({ view, mode }, viewId) => {
+            viewIdMap.set(viewId, view);
+
+            try {
+                switch (mode) {
+                    case VIEW_MODE.LEGACY: {
+                        const cmEditor = (view as any).sourceMode.cmEditor;
+                        const sourceLinkHints = new LegacySourceLinkProcessor(cmEditor, letters).init();
+                        sourceLinkHints.forEach(hint => {
+                            hint.viewId = viewId;
+                            allLinkHints.push(hint);
+                        });
+                        break;
+                    }
+                    case VIEW_MODE.LIVE_PREVIEW: {
+                        const cm6Editor = (view as any).editor.cm;
+                        const previewViewEl: HTMLElement = (view as any).currentMode.editor.containerEl;
+                        const [previewLinkHints, sourceLinkHints, linkHintHtmlElements] = new LivePreviewLinkProcessor(previewViewEl, cm6Editor, letters).init();
+                        previewLinkHints.forEach(hint => {
+                            hint.viewId = viewId;
+                            allLinkHints.push(hint);
+                        });
+                        sourceLinkHints.forEach(hint => {
+                            hint.viewId = viewId;
+                            allLinkHints.push(hint);
+                        });
+                        allLinkHintHtmlElements.push(...linkHintHtmlElements);
+                        cm6Editor.plugin(this.markViewPlugin).setLinks(sourceLinkHints);
+                        break;
+                    }
+                    case VIEW_MODE.PREVIEW: {
+                        const previewViewEl: HTMLElement = (view as any).previewMode.containerEl.querySelector('div.markdown-preview-view');
+                        const previewLinkHints = new PreviewLinkProcessor(previewViewEl, letters).init();
+                        previewLinkHints.forEach(hint => {
+                            hint.viewId = viewId;
+                            allLinkHints.push(hint);
+                        });
+                        break;
+                    }
+                    case VIEW_MODE.SOURCE: {
+                        const cm6Editor = (view as any).editor.cm;
+                        const livePreviewLinks = new CM6LinkProcessor(cm6Editor, letters).init();
+                        livePreviewLinks.forEach(hint => {
+                            hint.viewId = viewId;
+                            allLinkHints.push(hint);
+                        });
+                        cm6Editor.plugin(this.markViewPlugin).setLinks(livePreviewLinks);
+                        break;
+                    }
+                }
+            } catch (e) {
+                console.error('Error processing view:', viewId, e);
             }
-            case VIEW_MODE.LIVE_PREVIEW: {
-                const cm6Editor = this.cmEditor as EditorView;
-                const previewViewEl: HTMLElement = (currentView as any).currentMode.editor.containerEl;
-                const [previewLinkHints, sourceLinkHints, linkHintHtmlElements] = new LivePreviewLinkProcessor(previewViewEl, cm6Editor, letters).init();
-                cm6Editor.plugin(this.markViewPlugin).setLinks(sourceLinkHints);
-                this.app.workspace.updateOptions();
-                this.handleActions([...previewLinkHints, ...sourceLinkHints], linkHintHtmlElements);
-                break;
-            }
-            case VIEW_MODE.PREVIEW: {
-                const previewViewEl: HTMLElement = (currentView as any).previewMode.containerEl.querySelector('div.markdown-preview-view');
-                const previewLinkHints = new PreviewLinkProcessor(previewViewEl, letters).init();
-                this.handleActions(previewLinkHints);
-                break;
-            }
-            case VIEW_MODE.SOURCE: {
-                const cm6Editor = this.cmEditor as EditorView;
-                const livePreviewLinks = new CM6LinkProcessor(cm6Editor, letters).init();
-                cm6Editor.plugin(this.markViewPlugin).setLinks(livePreviewLinks);
-                this.app.workspace.updateOptions();
-                this.handleActions(livePreviewLinks);
-                break;
+        });
+
+        // Reassign letters to all collected hints
+        if (allLinkHints.length > 0) {
+            const {letters} = this.settings;
+            const newLetters = this.getLinkHintLettersForMultipleViews(letters, allLinkHints.length);
+            allLinkHints.forEach((hint, idx) => {
+                hint.letter = newLetters[idx];
+            });
+        }
+
+        this.app.workspace.updateOptions();
+        this.handleActions(allLinkHints, allLinkHintHtmlElements, viewIdMap);
+    }
+
+    // Helper method to generate letters for multiple hints
+    getLinkHintLettersForMultipleViews(alphabet: string, count: number): string[] {
+        const letters: string[] = [];
+
+        if (count === 0) return letters;
+
+        // First, use single letters
+        for (let i = 0; i < Math.min(count, alphabet.length); i++) {
+            letters.push(alphabet[i]);
+        }
+
+        // Then use double letters for overflow
+        if (count > alphabet.length) {
+            for (let i = 0; i < alphabet.length && letters.length < count; i++) {
+                for (let j = 0; j < alphabet.length && letters.length < count; j++) {
+                    letters.push(alphabet[i] + alphabet[j]);
+                }
             }
         }
+
+        return letters.slice(0, count);
     }
 
     /*
@@ -168,40 +254,60 @@ export default class JumpToLink extends Plugin {
         const {settings: {letters, jumpToAnywhereRegex}} = this
         const whatToLookAt = stringToSearch || jumpToAnywhereRegex;
 
-        const { mode } = this
+        const allRegexHints: LinkHintBase[] = [];
+        const viewIdMap: Map<string, View> = new Map();
 
-        switch (mode) {
-            case VIEW_MODE.SOURCE:
-                this.handleMarkdownRegex(letters, whatToLookAt, caseSensitive);
-                break;
-            case VIEW_MODE.LIVE_PREVIEW:
-                this.handleMarkdownRegex(letters, whatToLookAt, caseSensitive);
-                break
-            case VIEW_MODE.PREVIEW:
-                break;
-            case VIEW_MODE.LEGACY:
-                const cmEditor = this.cmEditor as Editor
-                const links = new LegacyRegexpProcessor(cmEditor, whatToLookAt, letters, caseSensitive).init();
-                this.handleActions(links);
-                break;
-            default:
-                break;
+        // Process all visible views for regex matching
+        this.visibleViews.forEach(({ view, mode }, viewId) => {
+            viewIdMap.set(viewId, view);
+
+            try {
+                switch (mode) {
+                    case VIEW_MODE.SOURCE:
+                    case VIEW_MODE.LIVE_PREVIEW: {
+                        const cm6Editor = (view as any).editor.cm;
+                        const regexHints = new CM6RegexProcessor(cm6Editor, letters, whatToLookAt, caseSensitive).init();
+                        regexHints.forEach(hint => {
+                            hint.viewId = viewId;
+                            allRegexHints.push(hint);
+                        });
+                        cm6Editor.plugin(this.markViewPlugin).setLinks(regexHints);
+                        break;
+                    }
+                    case VIEW_MODE.LEGACY: {
+                        const cmEditor = (view as any).sourceMode.cmEditor;
+                        const regexHints = new LegacyRegexpProcessor(cmEditor, whatToLookAt, letters, caseSensitive).init();
+                        regexHints.forEach(hint => {
+                            hint.viewId = viewId;
+                            allRegexHints.push(hint);
+                        });
+                        break;
+                    }
+                    case VIEW_MODE.PREVIEW:
+                        // Preview mode doesn't support regex jumping
+                        break;
+                }
+            } catch (e) {
+                console.error('Error processing regex for view:', viewId, e);
+            }
+        });
+
+        // Reassign letters to all collected hints
+        if (allRegexHints.length > 0) {
+            const newLetters = this.getLinkHintLettersForMultipleViews(letters, allRegexHints.length);
+            allRegexHints.forEach((hint, idx) => {
+                hint.letter = newLetters[idx];
+            });
         }
 
-    }
-
-    handleMarkdownRegex = (letters: string, whatToLookAt: string, caseSensitive: boolean) => {
-        const cm6Editor = this.cmEditor as EditorView
-        const livePreviewLinks = new CM6RegexProcessor(cm6Editor, letters, whatToLookAt, caseSensitive).init();
-        cm6Editor.plugin(this.markViewPlugin).setLinks(livePreviewLinks);
         this.app.workspace.updateOptions();
-        this.handleActions(livePreviewLinks);
+        this.handleActions(allRegexHints, [], viewIdMap);
     }
 
     // adapted from: https://github.com/mrjackphil/obsidian-jump-to-link/issues/35#issuecomment-1085905668
     handleLightspeedJump() {
         // get all text color
-        const { contentEl } = app.workspace.getActiveViewOfType(MarkdownView);
+        const { contentEl } = this.app.workspace.getActiveViewOfType(MarkdownView);
         if (!contentEl) {return}
 
         // this element doesn't exist in cm5/has a different class, so lightspeed will not work in cm5
@@ -247,7 +353,18 @@ export default class JumpToLink extends Plugin {
         contentEl.addEventListener('keydown', grabKey, { capture: true });
     }
 
-    handleHotkey(heldShiftKey: boolean, link: SourceLinkHint | LinkHintBase) {
+    handleHotkey(heldShiftKey: boolean, link: SourceLinkHint | LinkHintBase, viewIdMap?: Map<string, View>) {
+        // Switch focus to the view containing this hint if it's from a different view
+        if (link.viewId && viewIdMap && viewIdMap.has(link.viewId)) {
+            const targetView = viewIdMap.get(link.viewId);
+            if (targetView && targetView !== this.currentView) {
+                const leaf = (targetView as any).leaf;
+                if (leaf) {
+                    this.app.workspace.setActiveLeaf(leaf);
+                }
+            }
+        }
+
         if ((link.linkText === undefined || link.linkText === '') && link.linkElement) {
             const event = new MouseEvent("click", {
                 bubbles: true,
@@ -324,7 +441,7 @@ export default class JumpToLink extends Plugin {
         this.app.workspace.updateOptions();
     }
 
-    handleActions(linkHints: LinkHintBase[], linkHintHtmlElements?: HTMLElement[]): void {
+    handleActions(linkHints: LinkHintBase[], linkHintHtmlElements?: HTMLElement[], viewIdMap?: Map<string, View>): void {
         const contentElement = this.contentElement
         if (!linkHints.length) {
             return;
@@ -365,7 +482,7 @@ export default class JumpToLink extends Plugin {
 
             const heldShiftKey = this.prefixInfo?.shiftKey || event.shiftKey;
 
-            linkHint && this.handleHotkey(heldShiftKey, linkHint);
+            linkHint && this.handleHotkey(heldShiftKey, linkHint, viewIdMap);
 
             this.removePopovers(linkHintHtmlElements);
             contentElement.removeEventListener('keydown', handleKeyDown, { capture: true });
@@ -373,7 +490,7 @@ export default class JumpToLink extends Plugin {
 
         if (linkHints.length === 1 && this.settings.jumpToLinkIfOneLinkOnly) {
             const heldShiftKey = this.prefixInfo?.shiftKey;
-            this.handleHotkey(heldShiftKey, linkHints[0]);
+            this.handleHotkey(heldShiftKey, linkHints[0], viewIdMap);
             this.removePopovers(linkHintHtmlElements);
             return
         }
