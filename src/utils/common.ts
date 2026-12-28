@@ -1,6 +1,7 @@
 import {Editor} from "codemirror";
 import {SourceLinkHint} from "../../types";
 import {getLinkHintLetters} from "./hints";
+import {findMDLinks} from "./links";
 
 /**
  * Get only visible content
@@ -18,52 +19,11 @@ export function getVisibleLineText(cmEditor: Editor): { indOffset: number, strs:
 }
 
 export function getMDHintLinks(content: string, offset: number, letters: string): SourceLinkHint[] {
-    // expecting either [[Link]] or [[Link|Title]]
-    const regExInternal = /\[\[(.+?)(\|.+?)?]]/g;
-    // expecting [Title](../example.md)
-    const regExMdInternal = /\[[^\[\]]+?\]\(((\.\.|\w|\d).+?)\)/g;
-    // expecting [Title](file://link), [Title](https://link) or any other [Jira-123](jira://bla-bla) link
-    const regExExternal = /\[[^\[\]]+?\]\((.+?:\/\/.+?)\)/g;
-    // expecting http://hogehoge or https://hogehoge
-    const regExUrl = /( |\n|^)(https?:\/\/[^ \n]+)/g;
-
-    type IndexedLink = { index: number, type: 'internal' | 'external', linkText: string }
-    let indexes = new Set<number>()
-    let linksWithIndex: IndexedLink[] = [];
-    let regExResult;
-
-    const addLinkToArray = (link: IndexedLink) => {
-        if(indexes.has(link.index)) return
-        indexes.add(link.index)
-        linksWithIndex.push(link)
-    }
-
-    while(regExResult = regExInternal.exec(content)) {
-        const linkText = regExResult[1]?.trim();
-        addLinkToArray({ index: regExResult.index + offset, type: 'internal', linkText });
-    }
-
-    // External Link above internal, to prefer type external over interal in case of a dupe
-    while(regExResult = regExExternal.exec(content)) {
-        const linkText = regExResult[1];
-        addLinkToArray({ index: regExResult.index + offset, type: 'external', linkText })
-    }
-
-    while(regExResult = regExMdInternal.exec(content)) {
-        const linkText = regExResult[1];
-        addLinkToArray({ index: regExResult.index + offset, type: 'internal', linkText });
-    }
-
-    while(regExResult = regExUrl.exec(content)) {
-        const linkText = regExResult[2];
-        addLinkToArray({ index: regExResult.index + offset + 1, type: 'external', linkText })
-    }
-
+    const linksWithIndex = findMDLinks(content, offset);
     const linkHintLetters = getLinkHintLetters(letters, linksWithIndex.length);
 
     const linksWithLetter: SourceLinkHint[] = [];
     linksWithIndex
-        .sort((x,y) => x.index - y.index)
         .forEach((linkHint, i) => {
             linksWithLetter.push({ letter: linkHintLetters[i], ...linkHint});
         });
