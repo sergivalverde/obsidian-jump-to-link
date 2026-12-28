@@ -6,6 +6,7 @@ import {
 } from "@codemirror/view";
 import { MarkWidget } from "./MarkWidget";
 import {SourceLinkHint} from "../../types";
+import {matchTyped} from "../utils/hints";
 
 export class MarkPlugin {
     decorations: DecorationSet;
@@ -30,14 +31,10 @@ export class MarkPlugin {
         this.decorations = Decoration.none;
     }
 
-    filterWithEventKey(eventKey: string) {
-        if (eventKey.length != 1) return;
-
-        this.links = this.links.filter(v => {
-            return v.letter.length == 2 && v.letter[0].toUpperCase() == eventKey.toUpperCase()
-        });
-
-        this.matchedEventKey = eventKey;
+    /** Keep only the labels that start with what the user typed */
+    filterWithPrefix(typed: string) {
+        this.links = matchTyped(this.links, typed).rest;
+        this.matchedEventKey = typed;
         this.buildDecorations();
     }
 
@@ -62,7 +59,12 @@ export class MarkPlugin {
         this.decorations = Decoration.set(widgets, true);
     }
 
-    update(_update: ViewUpdate) {
+    update(update: ViewUpdate) {
+        if (this.links.length === 0) return;
+        // The note can change below the labels (sync, or the same note in another pane)
+        if (update.docChanged) {
+            this.links.forEach(link => { link.index = update.changes.mapPos(link.index); });
+        }
         this.buildDecorations();
     }
 }

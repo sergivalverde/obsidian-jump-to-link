@@ -1,10 +1,11 @@
-import {App, MarkdownView, Plugin, PluginSettingTab, Setting, View, editorLivePreviewField} from 'obsidian';
+import {App, MarkdownView, Plugin, PluginSettingTab, Setting, View, WorkspaceLeaf, editorLivePreviewField} from 'obsidian';
 import {Editor} from 'codemirror';
 import {EditorSelection} from "@codemirror/state";
 import {EditorView, ViewPlugin} from "@codemirror/view";
 import {LinkHintBase, PreviewLinkHint, Settings, SourceLinkHint} from 'types';
 import {MarkPlugin} from "./cm6-widget/MarkPlugin";
-import {displaySourcePopovers, getLinkHintLetters} from "./utils/common";
+import {displaySourcePopovers} from "./utils/common";
+import {assignLetters, matchTyped} from "./utils/hints";
 import {displayPreviewPopovers} from "./utils/preview";
 
 import CM6LinkProcessor from "./processors/CM6LinkProcessor";
@@ -24,29 +25,38 @@ enum VIEW_MODE {
 interface CursorState {
     vimMode?: string;
     anchor?: number;
+    editor?: Editor;
 }
 
-interface ViewState {
-    view: View;
-    leaf: any;
+/** A markdown pane that shows on screen while labels are active */
+interface Pane {
+    view: MarkdownView;
+    leaf: WorkspaceLeaf;
     mode: VIEW_MODE;
-    contentEl: HTMLElement;
     cmEditor?: Editor | EditorView;
+}
+
+interface PaneHints {
+    pane: Pane;
+    /** Drawn as elements over rendered links (reading mode, and rendered blocks in live preview) */
+    previewHints: PreviewLinkHint[];
+    /** Drawn inside the editor */
+    sourceHints: SourceLinkHint[];
 }
 
 export default class JumpToLink extends Plugin {
     isLinkHintActive: boolean = false;
     settings: Settings;
-    prefixInfo: { prefix: string, shiftKey: boolean } | undefined = undefined;
     markViewPlugin: ViewPlugin<any>
     currentCursor: CursorState = {};
     cursorBeforeJump: CursorState = {};
-    activeViewId: string | undefined;
-    visibleViews: Map<string, ViewState> = new Map();
+    /** All panes on screen. The active pane is first, so that it gets the shortest labels. */
+    panes: Pane[] = [];
+    activePane: Pane | undefined;
 
-    // Document-level listener references for cleanup
-    private _keyDownHandler: ((e: KeyboardEvent) => void) | undefined;
-    private _dismissOnClick: (() => void) | undefined;
+    /** Labels drawn as elements, by label. Labels inside CM6 editors belong to MarkPlugin. */
+    private popovers: { letter: string, el: HTMLElement }[] = [];
+    private stopListening: (() => void) | undefined;
 
     async onload() {
         this.settings = await this.loadData() || new Settings();
@@ -83,10 +93,7 @@ export default class JumpToLink extends Plugin {
     }
 
     onunload() {
-        if (this.isLinkHintActive) {
-            this.removePopovers();
-        }
-        document.querySelectorAll('.jl.popover').forEach(e => e.remove());
+        this.cancel();
         console.log('unloading jump to links plugin');
     }
 
@@ -95,60 +102,9 @@ export default class JumpToLink extends Plugin {
             return;
         }
 
-        const activeViewOfType = this.app.workspace.getActiveViewOfType(MarkdownView);
-        if (!activeViewOfType) return;
-
+        this.cancel();
         this.cursorBeforeJump = this.currentCursor;
-
-        // Populate visibleViews with full state for all visible markdown views
-        this.visibleViews.clear();
-        this.activeViewId = undefined;
-
-        this.app.workspace.iterateAllLeaves(leaf => {
-            if (leaf.view instanceof MarkdownView) {
-                const view = leaf.view;
-
-                // Only include views that are actually visible on screen
-                // (skip hidden tabs, collapsed panels, etc.)
-                if (!view.containerEl.isShown() || view.containerEl.offsetWidth === 0) {
-                    return;
-                }
-
-                const mode = this.getMode(view);
-                const contentEl = view.contentEl;
-                const viewId = (leaf as any).id || (view.getViewType() + '-' + view.containerEl.id);
-
-                let cmEditor: Editor | EditorView | undefined;
-                switch (mode) {
-                    case VIEW_MODE.LEGACY:
-                        cmEditor = (view as any).sourceMode?.cmEditor;
-                        break;
-                    case VIEW_MODE.LIVE_PREVIEW:
-                    case VIEW_MODE.SOURCE:
-                        cmEditor = (<{ editor?: { cm: EditorView } }><unknown>view).editor?.cm;
-                        break;
-                }
-
-                this.visibleViews.set(viewId, { view, leaf, mode, contentEl, cmEditor });
-
-                if (view === activeViewOfType) {
-                    this.activeViewId = viewId;
-                }
-            }
-        });
-
-        // Clear any stale MarkPlugin state from all CM6 editors before activation
-        this.visibleViews.forEach(({ mode, cmEditor }) => {
-            if ((mode === VIEW_MODE.SOURCE || mode === VIEW_MODE.LIVE_PREVIEW) && cmEditor) {
-                try {
-                    const plugin = (cmEditor as EditorView).plugin(this.markViewPlugin);
-                    plugin?.clean();
-                    (cmEditor as EditorView).dispatch();
-                } catch (e) {
-                    // Plugin may not be available
-                }
-            }
-        });
+        this.findPanes();
 
         switch (type) {
             case "link":
@@ -161,6 +117,34 @@ export default class JumpToLink extends Plugin {
                 this.handleLightspeedJump();
                 return;
         }
+    }
+
+    /** Find the markdown panes that show on screen, also in popout windows. Hidden tabs and collapsed sidebars are out. */
+    findPanes() {
+        const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+        this.panes = [];
+        this.activePane = undefined;
+
+        this.app.workspace.iterateAllLeaves(leaf => {
+            const { view } = leaf;
+            if (!(view instanceof MarkdownView)) return;
+            if (!view.containerEl.isShown() || view.containerEl.offsetWidth === 0) return;
+
+            const mode = this.getMode(view);
+            const pane: Pane = { view, leaf, mode };
+            if (mode === VIEW_MODE.LEGACY) {
+                pane.cmEditor = (view as any).sourceMode.cmEditor;
+            } else if (mode !== VIEW_MODE.PREVIEW) {
+                pane.cmEditor = (view.editor as any).cm;
+            }
+
+            if (view === activeView) {
+                this.activePane = pane;
+                this.panes.unshift(pane);
+            } else {
+                this.panes.push(pane);
+            }
+        });
     }
 
     getMode(currentView: View): VIEW_MODE {
@@ -181,119 +165,23 @@ export default class JumpToLink extends Plugin {
     handleJumpToLink = () => {
         const {settings: {letters} } = this
 
-        const allLinkHints: LinkHintBase[] = [];
-        const allLinkHintHtmlElements: HTMLElement[] = [];
-        const viewIdMap: Map<string, View> = new Map();
-
-        // Per-view collected hints (needed for rendering phase)
-        const viewHints: Map<string, {
-            previewHints?: PreviewLinkHint[],
-            sourceHints?: SourceLinkHint[],
-        }> = new Map();
-
-        // === PHASE 1: Collect hints from all views (no rendering) ===
-        this.visibleViews.forEach(({ view, mode, cmEditor }, viewId) => {
-            viewIdMap.set(viewId, view);
-
-            try {
-                switch (mode) {
-                    case VIEW_MODE.LEGACY: {
-                        const editor = cmEditor as Editor;
-                        const hints = new LegacySourceLinkProcessor(editor, letters).init();
-                        hints.forEach(hint => { hint.viewId = viewId; });
-                        allLinkHints.push(...hints);
-                        viewHints.set(viewId, { sourceHints: hints });
-                        break;
-                    }
-                    case VIEW_MODE.LIVE_PREVIEW: {
-                        const cm6Editor = cmEditor as EditorView;
-                        const previewViewEl: HTMLElement = (view as any).currentMode.editor.containerEl;
-                        const [previewLinkHints, sourceLinkHints] = new LivePreviewLinkProcessor(previewViewEl, cm6Editor, letters).init();
-                        previewLinkHints.forEach(hint => { hint.viewId = viewId; });
-                        sourceLinkHints.forEach(hint => { hint.viewId = viewId; });
-                        allLinkHints.push(...previewLinkHints, ...sourceLinkHints);
-                        viewHints.set(viewId, { previewHints: previewLinkHints, sourceHints: sourceLinkHints });
-                        break;
-                    }
-                    case VIEW_MODE.PREVIEW: {
-                        const previewViewEl: HTMLElement = (view as any).previewMode.containerEl.querySelector('div.markdown-preview-view');
-                        const hints = new PreviewLinkProcessor(previewViewEl, letters).init();
-                        hints.forEach(hint => { hint.viewId = viewId; });
-                        allLinkHints.push(...hints);
-                        viewHints.set(viewId, { previewHints: hints });
-                        break;
-                    }
-                    case VIEW_MODE.SOURCE: {
-                        const cm6Editor = cmEditor as EditorView;
-                        const hints = new CM6LinkProcessor(cm6Editor, letters).init();
-                        hints.forEach(hint => { hint.viewId = viewId; });
-                        allLinkHints.push(...hints);
-                        viewHints.set(viewId, { sourceHints: hints });
-                        break;
-                    }
+        this.showHints(({ view, mode, cmEditor }) => {
+            switch (mode) {
+                case VIEW_MODE.LEGACY:
+                    return { sourceHints: new LegacySourceLinkProcessor(cmEditor as Editor, letters).init() };
+                case VIEW_MODE.LIVE_PREVIEW: {
+                    const previewViewEl: HTMLElement = (view as any).currentMode.editor.containerEl;
+                    const [previewHints, sourceHints] = new LivePreviewLinkProcessor(previewViewEl, cmEditor as EditorView, letters).init();
+                    return { previewHints, sourceHints };
                 }
-            } catch (e) {
-                console.error('Error processing view:', viewId, e);
+                case VIEW_MODE.PREVIEW: {
+                    const previewViewEl: HTMLElement = (view as any).previewMode.containerEl.querySelector('div.markdown-preview-view');
+                    return { previewHints: new PreviewLinkProcessor(previewViewEl, letters).init() };
+                }
+                case VIEW_MODE.SOURCE:
+                    return { sourceHints: new CM6LinkProcessor(cmEditor as EditorView, letters).init() };
             }
         });
-
-        // === PHASE 2: Assign letters globally ===
-        if (allLinkHints.length > 0) {
-            const {letters} = this.settings;
-            const newLetters = getLinkHintLetters(letters, allLinkHints.length);
-            allLinkHints.forEach((hint, idx) => {
-                hint.letter = newLetters[idx];
-            });
-        }
-
-        // === PHASE 3: Render visual elements with correct letters ===
-        this.visibleViews.forEach(({ mode, cmEditor }, viewId) => {
-            const vh = viewHints.get(viewId);
-            if (!vh) return;
-
-            try {
-                switch (mode) {
-                    case VIEW_MODE.LEGACY: {
-                        if (vh.sourceHints?.length) {
-                            const elements = displaySourcePopovers(cmEditor as Editor, vh.sourceHints);
-                            allLinkHintHtmlElements.push(...elements);
-                        }
-                        break;
-                    }
-                    case VIEW_MODE.LIVE_PREVIEW: {
-                        const cm6Editor = cmEditor as EditorView;
-                        if (vh.previewHints?.length) {
-                            const elements = displayPreviewPopovers(vh.previewHints as PreviewLinkHint[]);
-                            allLinkHintHtmlElements.push(...elements);
-                        }
-                        if (vh.sourceHints?.length) {
-                            cm6Editor.plugin(this.markViewPlugin)?.setLinks(vh.sourceHints);
-                        }
-                        cm6Editor.dispatch();
-                        break;
-                    }
-                    case VIEW_MODE.PREVIEW: {
-                        if (vh.previewHints?.length) {
-                            const elements = displayPreviewPopovers(vh.previewHints as PreviewLinkHint[]);
-                            allLinkHintHtmlElements.push(...elements);
-                        }
-                        break;
-                    }
-                    case VIEW_MODE.SOURCE: {
-                        const cm6Editor = cmEditor as EditorView;
-                        if (vh.sourceHints?.length) {
-                            cm6Editor.plugin(this.markViewPlugin)?.setLinks(vh.sourceHints);
-                        }
-                        cm6Editor.dispatch();
-                        break;
-                    }
-                }
-            } catch (e) {
-                console.error('Error rendering view:', viewId, e);
-            }
-        });
-
-        this.handleActions(allLinkHints, allLinkHintHtmlElements, viewIdMap);
     }
 
     /*
@@ -304,103 +192,122 @@ export default class JumpToLink extends Plugin {
         const {settings: {letters, jumpToAnywhereRegex}} = this
         const whatToLookAt = stringToSearch || jumpToAnywhereRegex;
 
-        const allRegexHints: LinkHintBase[] = [];
-        const allLinkHintHtmlElements: HTMLElement[] = [];
-        const viewIdMap: Map<string, View> = new Map();
-
-        // Per-view collected hints (needed for rendering phase)
-        const viewHints: Map<string, SourceLinkHint[]> = new Map();
-
-        // === PHASE 1: Collect hints (no rendering) ===
-        this.visibleViews.forEach(({ view, mode, cmEditor }, viewId) => {
-            viewIdMap.set(viewId, view);
-
-            try {
-                switch (mode) {
-                    case VIEW_MODE.SOURCE:
-                    case VIEW_MODE.LIVE_PREVIEW: {
-                        const cm6Editor = cmEditor as EditorView;
-                        const regexHints = new CM6RegexProcessor(cm6Editor, letters, whatToLookAt, caseSensitive).init();
-                        regexHints.forEach(hint => { hint.viewId = viewId; });
-                        allRegexHints.push(...regexHints);
-                        viewHints.set(viewId, regexHints);
-                        break;
-                    }
-                    case VIEW_MODE.LEGACY: {
-                        const editor = cmEditor as Editor;
-                        const hints = new LegacyRegexpProcessor(editor, whatToLookAt, letters, caseSensitive).init();
-                        hints.forEach(hint => { hint.viewId = viewId; });
-                        allRegexHints.push(...hints);
-                        viewHints.set(viewId, hints);
-                        break;
-                    }
-                    case VIEW_MODE.PREVIEW:
-                        // Preview mode doesn't support regex jumping
-                        break;
-                }
-            } catch (e) {
-                console.error('Error processing regex for view:', viewId, e);
+        this.showHints(({ mode, cmEditor }) => {
+            switch (mode) {
+                case VIEW_MODE.SOURCE:
+                case VIEW_MODE.LIVE_PREVIEW:
+                    return { sourceHints: new CM6RegexProcessor(cmEditor as EditorView, letters, whatToLookAt, caseSensitive).init() };
+                case VIEW_MODE.LEGACY:
+                    return { sourceHints: new LegacyRegexpProcessor(cmEditor as Editor, whatToLookAt, letters, caseSensitive).init() };
+                case VIEW_MODE.PREVIEW:
+                    // Reading mode has no cursor to move
+                    return {};
             }
         });
+    }
 
-        // === PHASE 2: Assign letters globally ===
-        if (allRegexHints.length > 0) {
-            const newLetters = getLinkHintLetters(letters, allRegexHints.length);
-            allRegexHints.forEach((hint, idx) => {
-                hint.letter = newLetters[idx];
-            });
+    /** Collect the hints of all panes, label them as one set, draw them, and wait for the keys. */
+    showHints(collect: (pane: Pane) => Partial<PaneHints>) {
+        const { letters, jumpToLinkIfOneLinkOnly } = this.settings;
+
+        const paneHints: PaneHints[] = this.panes.map(pane => {
+            let hints: Partial<PaneHints> = {};
+            try {
+                hints = collect(pane);
+            } catch (e) {
+                // One pane that fails must not stop the others
+                console.error('Jump to link: can not read pane', pane.view.file?.path, e);
+            }
+            return { pane, previewHints: hints.previewHints ?? [], sourceHints: hints.sourceHints ?? [] };
+        });
+
+        const paneOfHint = new Map<LinkHintBase, Pane>();
+        paneHints.forEach(({ pane, previewHints, sourceHints }) => {
+            [...previewHints, ...sourceHints].forEach(hint => paneOfHint.set(hint, pane));
+        });
+
+        const linkHints = assignLetters(Array.from(paneOfHint.keys()), letters);
+        if (!linkHints.length) {
+            return;
         }
 
-        // === PHASE 3: Render visual elements with correct letters ===
-        this.visibleViews.forEach(({ mode, cmEditor }, viewId) => {
-            const hints = viewHints.get(viewId);
-            if (!hints?.length) return;
+        if (linkHints.length === 1 && jumpToLinkIfOneLinkOnly) {
+            this.handleHotkey(false, linkHints[0], paneOfHint.get(linkHints[0]));
+            return;
+        }
 
-            try {
-                switch (mode) {
-                    case VIEW_MODE.SOURCE:
-                    case VIEW_MODE.LIVE_PREVIEW: {
-                        const cm6Editor = cmEditor as EditorView;
-                        cm6Editor.plugin(this.markViewPlugin)?.setLinks(hints);
-                        cm6Editor.dispatch();
-                        break;
-                    }
-                    case VIEW_MODE.LEGACY: {
-                        const elements = displaySourcePopovers(cmEditor as Editor, hints);
-                        allLinkHintHtmlElements.push(...elements);
-                        break;
-                    }
-                }
-            } catch (e) {
-                console.error('Error rendering regex view:', viewId, e);
+        paneHints.forEach(hints => this.drawHints(hints));
+        this.handleActions(linkHints, paneOfHint);
+    }
+
+    drawHints({ pane: { mode, cmEditor }, previewHints, sourceHints }: PaneHints) {
+        const preview = previewHints.filter(hint => hint.letter);
+        const source = sourceHints.filter(hint => hint.letter);
+
+        const track = (hints: LinkHintBase[], elements: HTMLElement[]) =>
+            elements.forEach((el, i) => this.popovers.push({ letter: hints[i].letter, el }));
+
+        track(preview, displayPreviewPopovers(preview));
+        if (mode === VIEW_MODE.LEGACY) {
+            track(source, displaySourcePopovers(cmEditor as Editor, source));
+        } else if (source.length) {
+            this.updateMarks(cmEditor as EditorView, marks => marks.setLinks(source));
+        }
+    }
+
+    /** Change the labels inside one CM6 editor. The empty dispatch makes CodeMirror draw them. */
+    updateMarks(cmEditor: EditorView, change: (marks: MarkPlugin) => void) {
+        const marks: MarkPlugin | null = cmEditor.plugin(this.markViewPlugin);
+        if (!marks) return;
+        change(marks);
+        cmEditor.dispatch();
+    }
+
+    updateAllMarks(change: (marks: MarkPlugin) => void) {
+        this.panes.forEach(({ cmEditor }) => {
+            if (cmEditor instanceof EditorView) {
+                this.updateMarks(cmEditor, marks => { if (marks.visible) change(marks); });
             }
         });
+    }
 
-        this.handleActions(allRegexHints, allLinkHintHtmlElements, viewIdMap);
+    /**
+     * Listen in every window that has a pane: a popout window has its own document,
+     * and the keyboard focus can be outside of the panes with labels.
+     */
+    listen(onKeyDown: (event: KeyboardEvent) => void, onClick: () => void) {
+        this.stopListening?.();
+        const docs = new Set<Document>([document, activeDocument, ...this.panes.map(({ view }) => view.containerEl.ownerDocument)]);
+        docs.forEach(doc => {
+            doc.addEventListener('keydown', onKeyDown, { capture: true });
+            doc.addEventListener('click', onClick, { capture: true });
+        });
+        this.stopListening = () => {
+            docs.forEach(doc => {
+                doc.removeEventListener('keydown', onKeyDown, { capture: true });
+                doc.removeEventListener('click', onClick, { capture: true });
+            });
+            this.stopListening = undefined;
+        };
     }
 
     // adapted from: https://github.com/mrjackphil/obsidian-jump-to-link/issues/35#issuecomment-1085905668
     handleLightspeedJump() {
-        // Collect all CM6 content containers to gray out across all visible views
-        const originalColors: Array<{ el: HTMLElement, color: string }> = [];
+        // this element doesn't exist in cm5/has a different class, so lightspeed will not work in cm5
+        const containers = this.panes
+            .filter(({ mode }) => mode === VIEW_MODE.SOURCE || mode === VIEW_MODE.LIVE_PREVIEW)
+            .map(({ view }) => view.contentEl.querySelector<HTMLElement>('.cm-contentContainer'))
+            .filter(el => el)
+            .map(el => ({ el, color: el.style.color }));
 
-        this.visibleViews.forEach(({ contentEl, mode }) => {
-            if (mode === VIEW_MODE.SOURCE || mode === VIEW_MODE.LIVE_PREVIEW) {
-                const contentContainerColor = contentEl.getElementsByClassName("cm-contentContainer");
-                if (contentContainerColor.length > 0) {
-                    const el = contentContainerColor[0] as HTMLElement;
-                    originalColors.push({ el, color: el.style.color });
-                    el.style.color = 'var(--jump-to-link-lightspeed-color)';
-                }
-            }
-        });
+        if (containers.length === 0) return;
 
-        if (originalColors.length === 0) return;
+        // change all text color to gray
+        containers.forEach(({ el }) => { el.style.color = 'var(--jump-to-link-lightspeed-color)'; });
 
-        const restoreColors = () => {
-            originalColors.forEach(({ el, color }) => {
-                el.style.color = color;
-            });
+        const stop = () => {
+            this.stopListening?.();
+            containers.forEach(({ el, color }) => { el.style.color = color; });
         };
 
         const keyArray: string[] = [];
@@ -411,8 +318,7 @@ export default class JumpToLink extends Plugin {
 
             // handle Escape to reject the mode
             if (event.key === 'Escape') {
-                document.removeEventListener("keydown", grabKey, { capture: true });
-                restoreColors();
+                stop();
                 return;
             }
 
@@ -428,27 +334,21 @@ export default class JumpToLink extends Plugin {
                     ? "\\b" + keyArray.join("")
                     : keyArray.join("");
 
+                stop();
                 this.handleJumpToRegex(stringToSearch, this.settings.lightspeedCaseSensitive);
-
-                document.removeEventListener("keydown", grabKey, { capture: true });
-                restoreColors();
             }
         };
 
-        document.addEventListener('keydown', grabKey, { capture: true });
+        this.listen(grabKey, stop);
     }
 
-    handleHotkey(heldShiftKey: boolean, link: SourceLinkHint | LinkHintBase, viewIdMap?: Map<string, View>) {
-        // Determine the target view and switch focus
-        let targetViewState: ViewState | undefined;
+    handleHotkey(heldShiftKey: boolean, link: SourceLinkHint | LinkHintBase, pane: Pane) {
+        const { workspace } = this.app;
+        const isSamePane = pane === this.activePane;
 
-        if (link.viewId && this.visibleViews.has(link.viewId)) {
-            targetViewState = this.visibleViews.get(link.viewId);
-            if (targetViewState?.leaf) {
-                this.app.workspace.setActiveLeaf(targetViewState.leaf);
-            }
-        } else if (this.activeViewId) {
-            targetViewState = this.visibleViews.get(this.activeViewId);
+        if (!isSamePane) {
+            // `focus` also moves the keyboard. Without it, the next key goes to the old pane.
+            workspace.setActiveLeaf(pane.leaf, { focus: true });
         }
 
         if ((link.linkText === undefined || link.linkText === '') && link.linkElement) {
@@ -460,172 +360,81 @@ export default class JumpToLink extends Plugin {
             });
             link.linkElement.dispatchEvent(event);
         } else if (link.type === 'internal') {
-            // Use the target view's file for link resolution
-            const file = targetViewState
-                ? (targetViewState.view as any)?.file
-                : this.app.workspace.getActiveFile();
+            const file = pane.view.file;
             if (file) {
                 // the second argument is for the link resolution
-                this.app.workspace.openLinkText(decodeURI(link.linkText), file.path, heldShiftKey, {active: true});
+                workspace.openLinkText(decodeURI(link.linkText), file.path, heldShiftKey, {active: true});
             }
         } else if (link.type === 'external') {
             window.open(link.linkText);
         } else {
-            // Use the target view's editor, not a single stored editor
-            const editor = targetViewState?.cmEditor;
-            if (!editor) return;
-
+            const { index } = link as SourceLinkHint;
+            const editor = pane.cmEditor;
             if (editor instanceof EditorView) {
-                const index = (link as SourceLinkHint).index;
-                const {vimMode, anchor} = this.cursorBeforeJump;
-                const useSelection = heldShiftKey || (vimMode === 'visual' || vimMode === 'visual block')
+                // The saved cursor is only good for the editor it comes from
+                const { vimMode, anchor, editor: cursorEditor } = this.cursorBeforeJump;
+                const isSavedCursor = cursorEditor !== undefined && cursorEditor === (editor as any).cm;
+                const isVisualMode = isSavedCursor && (vimMode === 'visual' || vimMode === 'visual block');
 
-                if (useSelection && anchor !== undefined) {
-                    editor.dispatch({selection: EditorSelection.range(anchor, index)})
+                // A selection can not go from one pane to another one: there, only move the cursor
+                if (isSamePane && (heldShiftKey || isVisualMode)) {
+                    const from = isSavedCursor && anchor !== undefined ? anchor : editor.state.selection.main.anchor;
+                    editor.dispatch({ selection: EditorSelection.range(from, index) });
                 } else {
-                    editor.dispatch({ selection: EditorSelection.cursor(index) })
+                    editor.dispatch({ selection: EditorSelection.cursor(index) });
                 }
             } else {
-                (editor as Editor).setCursor((editor as Editor).posFromIndex((<SourceLinkHint>link).index));
+                editor.setCursor(editor.posFromIndex(index));
             }
         }
     }
 
-    removePopovers(linkHintHtmlElements: HTMLElement[] | undefined = []) {
-        // 1. Remove tracked HTML elements (preview/live-preview/legacy popovers)
-        linkHintHtmlElements?.forEach(e => e.remove());
-
-        // 2. Clean CM6 MarkPlugin decorations in ALL CM6 editors and dispatch to update visuals
-        this.visibleViews.forEach(({ mode, cmEditor }) => {
-            if ((mode === VIEW_MODE.SOURCE || mode === VIEW_MODE.LIVE_PREVIEW) && cmEditor) {
-                try {
-                    const editorView = cmEditor as EditorView;
-                    editorView.plugin(this.markViewPlugin)?.clean();
-                    editorView.dispatch();
-                } catch (e) {
-                    // Plugin may not be available if view was closed during hint mode
-                }
-            }
-        });
-
-        // 3. Fallback sweep: remove any orphaned .jl.popover in the entire document
-        document.querySelectorAll('.jl.popover').forEach(e => e.remove());
-
-        // 4. Clean up document-level listeners
-        if (this._keyDownHandler) {
-            document.removeEventListener('keydown', this._keyDownHandler, { capture: true });
-            this._keyDownHandler = undefined;
-        }
-        if (this._dismissOnClick) {
-            document.removeEventListener('click', this._dismissOnClick, { capture: true });
-            this._dismissOnClick = undefined;
-        }
-
-        this.prefixInfo = undefined;
-        this.app.workspace.updateOptions();
+    /** Remove the labels of all panes and give the keyboard back */
+    cancel() {
+        this.stopListening?.();
+        this.popovers.forEach(({ el }) => el.remove());
+        this.popovers = [];
+        this.updateAllMarks(marks => marks.clean());
         this.isLinkHintActive = false;
     }
 
-    removePopoversWithoutPrefixEventKey(eventKey: string, linkHintHtmlElements: HTMLElement[] | undefined = []) {
-        // 1. Filter tracked HTML elements (preview/live-preview/legacy)
-        linkHintHtmlElements?.forEach(e => {
-            const text = e.textContent || '';
-            if (text.length == 2 && text[0] == eventKey) {
-                e.classList.add("matched");
-                return;
-            }
-            e.remove();
+    /** Keep only the labels that start with what the user typed, in all panes */
+    filterHints(typed: string) {
+        this.popovers = this.popovers.filter(({ letter, el }) => {
+            const keep = letter.startsWith(typed);
+            keep ? el.classList.add('matched') : el.remove();
+            return keep;
         });
-
-        // 2. Sweep document for any .jl.popover elements (covers all views + legacy widgets)
-        document.querySelectorAll('.jl.popover').forEach(e => {
-            const text = e.textContent || '';
-            if (text.length == 2 && text[0] == eventKey) {
-                e.classList.add("matched");
-                return;
-            }
-            e.remove();
-        });
-
-        // 3. Filter CM6 MarkPlugin in ALL CM6 editors and dispatch to update visuals
-        this.visibleViews.forEach(({ mode, cmEditor }) => {
-            if ((mode === VIEW_MODE.SOURCE || mode === VIEW_MODE.LIVE_PREVIEW) && cmEditor) {
-                try {
-                    const editorView = cmEditor as EditorView;
-                    editorView.plugin(this.markViewPlugin)?.filterWithEventKey(eventKey);
-                    editorView.dispatch();
-                } catch (e) {
-                    // Plugin may not be available
-                }
-            }
-        });
-
-        this.app.workspace.updateOptions();
+        this.updateAllMarks(marks => marks.filterWithPrefix(typed));
     }
 
-    handleActions(linkHints: LinkHintBase[], linkHintHtmlElements?: HTMLElement[], viewIdMap?: Map<string, View>): void {
-        if (!linkHints.length) {
-            return;
-        }
-
-        const linkHintMap: { [letter: string]: LinkHintBase } = {};
-        linkHints.forEach(x => linkHintMap[x.letter] = x);
+    handleActions(linkHints: LinkHintBase[], paneOfHint: Map<LinkHintBase, Pane>): void {
+        let typed = '';
+        let heldShiftKey = false;
 
         const handleKeyDown = (event: KeyboardEvent): void => {
             if (['Shift', 'Control', 'CapsLock', 'ScrollLock', 'GroupNext', 'Meta'].includes(event.key)) {
                 return;
             }
 
-            const eventKey = event.key.toUpperCase();
-            const prefixes = new Set(Object.keys(linkHintMap).filter(x => x.length > 1).map(x => x[0]));
-
-            let linkHint: LinkHintBase;
-            if (this.prefixInfo) {
-                linkHint = linkHintMap[this.prefixInfo.prefix + eventKey];
-            } else {
-                linkHint = linkHintMap[eventKey];
-                if (!linkHint && prefixes && prefixes.has(eventKey)) {
-                    this.prefixInfo = {prefix: eventKey, shiftKey: event.shiftKey};
-
-                    event.preventDefault();
-                    event.stopPropagation();
-                    event.stopImmediatePropagation();
-
-                    this.removePopoversWithoutPrefixEventKey(eventKey, linkHintHtmlElements);
-
-                    return;
-                }
-            }
-
             event.preventDefault();
             event.stopPropagation();
             event.stopImmediatePropagation();
 
-            const heldShiftKey = this.prefixInfo?.shiftKey || event.shiftKey;
+            typed += event.key.toUpperCase();
+            heldShiftKey = heldShiftKey || event.shiftKey;
 
-            // Navigate first, then clean up — updateOptions() in removePopovers
-            // can trigger layout changes that interfere with setActiveLeaf/openLinkText
-            linkHint && this.handleHotkey(heldShiftKey, linkHint, viewIdMap);
+            const { match, rest } = matchTyped(linkHints, typed);
+            if (!match && rest.length) {
+                this.filterHints(typed);
+                return;
+            }
 
-            this.removePopovers(linkHintHtmlElements);
+            this.cancel();
+            match && this.handleHotkey(heldShiftKey, match, paneOfHint.get(match));
         };
 
-        if (linkHints.length === 1 && this.settings.jumpToLinkIfOneLinkOnly) {
-            const heldShiftKey = this.prefixInfo?.shiftKey;
-            this.handleHotkey(heldShiftKey, linkHints[0], viewIdMap);
-            this.removePopovers(linkHintHtmlElements);
-            return;
-        }
-
-        // Store references for cleanup and use document-level listeners
-        this._keyDownHandler = handleKeyDown;
-        document.addEventListener('keydown', handleKeyDown, { capture: true });
-
-        this._dismissOnClick = () => {
-            this.removePopovers(linkHintHtmlElements);
-        };
-        document.addEventListener('click', this._dismissOnClick, { capture: true, once: true });
-
+        this.listen(handleKeyDown, () => this.cancel());
         this.isLinkHintActive = true;
     }
 
@@ -655,7 +464,8 @@ export default class JumpToLink extends Plugin {
         const anchor = editor.listSelections()[0]?.anchor
         this.currentCursor = {
             anchor: anchor ? editor.indexFromPos(anchor) : undefined,
-            vimMode: editor.state.vim?.mode
+            vimMode: editor.state.vim?.mode,
+            editor,
         }
     }
 }

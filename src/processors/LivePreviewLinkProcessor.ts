@@ -1,8 +1,7 @@
 import {PreviewLinkHint, SourceLinkHint} from "../../types";
 import {EditorView} from "@codemirror/view";
 import {getPreviewLinkHints} from "../utils/preview";
-
-import {getMDHintLinks} from "../utils/common";
+import CM6LinkProcessor from "./CM6LinkProcessor";
 
 export default class LivePreviewLinkProcessor {
     view: HTMLElement;
@@ -16,34 +15,9 @@ export default class LivePreviewLinkProcessor {
     }
 
     public init(): [PreviewLinkHint[], SourceLinkHint[]] {
-        const { view, alphabet } = this
+        const { view, cmEditor, alphabet } = this
         const previewLinks = getPreviewLinkHints(view, alphabet);
-        const sourceLinks = this.getSourceLinkHints();
+        const sourceLinks = new CM6LinkProcessor(cmEditor, alphabet).init();
         return [previewLinks, sourceLinks];
-    }
-
-    public getVisibleLines() {
-        const { cmEditor } = this;
-        let { from, to } = cmEditor.viewport;
-
-        // For CM6 get real visible lines top
-        // @ts-ignore
-        if (cmEditor.viewState?.pixelViewport?.top) {
-            // @ts-ignore
-            const pixelOffsetTop = cmEditor.viewState.pixelViewport.top
-            // @ts-ignore
-            const lines = cmEditor.viewState.viewportLines
-            // @ts-ignore
-            from = lines.filter(line => line.top > pixelOffsetTop)[0]?.from
-        }
-        const content = cmEditor.state.sliceDoc(from, to);
-        return { index: from, content };
-    }
-
-    private getSourceLinkHints = (): SourceLinkHint[] => {
-        const { alphabet } = this;
-        const { index, content } = this.getVisibleLines();
-
-        return getMDHintLinks(content, index, alphabet);
     }
 }

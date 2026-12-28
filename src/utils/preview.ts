@@ -1,13 +1,14 @@
 import {LinkHintType, PreviewLinkHint} from "../../types";
-import {getLinkHintLetters} from "./common";
+import {getLinkHintLetters} from "./hints";
+import {isCoveredByOtherPane} from "./visible";
 
 export function getPreviewLinkHints(previewViewEl: HTMLElement, letters: string ): PreviewLinkHint[] {
-    const anchorEls = previewViewEl.querySelectorAll('a, .metadata-link-inner');
+    const anchorEls = previewViewEl.querySelectorAll<HTMLAnchorElement>('a, .metadata-link-inner');
     const embedEls = previewViewEl.querySelectorAll('.internal-embed');
 
     const linkHints: PreviewLinkHint[] = [];
     anchorEls.forEach((anchorEl, _i) => {
-        if (checkIsPreviewElOnScreen(previewViewEl, anchorEl)) {
+        if (!isPreviewElOnScreen(previewViewEl, anchorEl)) {
             return
         }
 
@@ -47,7 +48,7 @@ export function getPreviewLinkHints(previewViewEl: HTMLElement, letters: string 
         const linkEl = embedEl.querySelector('.markdown-embed-link') as HTMLElement;
 
         if (linkText && linkEl) {
-            if (checkIsPreviewElOnScreen(previewViewEl, linkEl)) {
+            if (!isPreviewElOnScreen(previewViewEl, linkEl)) {
                 return
             }
 
@@ -101,9 +102,14 @@ export function getPreviewLinkHints(previewViewEl: HTMLElement, letters: string 
     return sortedLinkHints;
 }
 
-export function checkIsPreviewElOnScreen(parent: HTMLElement, el: HTMLElement) {
-    el = el.closest('[data-view-type="table"], table') || el;
-    return el.offsetTop < parent.scrollTop || el.offsetTop > parent.scrollTop + parent.offsetHeight
+/** True when the element shows inside the pane. Sizes on screen, so scroll, tables and nested blocks do not matter. */
+export function isPreviewElOnScreen(parent: HTMLElement, el: HTMLElement) {
+    const pane = parent.getBoundingClientRect();
+    const rect = el.getClientRects()[0];
+    if (!rect) return false;
+    const middle = (rect.top + rect.bottom) / 2;
+    return middle >= pane.top && rect.top <= pane.bottom && rect.left >= pane.left - 1 && rect.left <= pane.right
+        && !isCoveredByOtherPane(parent, rect.left + 1, middle);
 }
 
 export function displayPreviewPopovers(linkHints: PreviewLinkHint[]): HTMLElement[] {

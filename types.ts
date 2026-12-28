@@ -4,7 +4,7 @@ export interface LinkHintBase {
 	letter: string;
 	type: LinkHintType;
 	linkText: string;
-	viewId?: string;  // Track which view this hint belongs to
+	linkElement?: HTMLElement;
 }
 
 export interface PreviewLinkHint extends LinkHintBase {

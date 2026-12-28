@@ -1,5 +1,6 @@
 import {Editor} from "codemirror";
 import {SourceLinkHint} from "../../types";
+import {getLinkHintLetters} from "./hints";
 
 /**
  * Get only visible content
@@ -14,44 +15,6 @@ export function getVisibleLineText(cmEditor: Editor): { indOffset: number, strs:
     const strs = cmEditor.getRange({ch: 0, line: from}, {ch: 0, line: to + 1})
 
     return { indOffset, strs };
-}
-
-/**
- *
- * @param alphabet - Letters which used to produce hints
- * @param numLinkHints - Count of needed links
- */
-export function getLinkHintLetters(alphabet: string, numLinkHints: number): string[] {
-    const alphabetUppercase = alphabet.toUpperCase()
-
-    let prefixCount = Math.ceil((numLinkHints - alphabetUppercase.length) / (alphabetUppercase.length - 1))
-
-    // ensure 0 <= prefixCount <= alphabet.length
-    prefixCount = Math.max(prefixCount, 0);
-    prefixCount = Math.min(prefixCount, alphabetUppercase.length);
-
-    const prefixes = ['', ...Array.from(alphabetUppercase.slice(0, prefixCount))];
-
-    const linkHintLetters = []
-    for (let i = 0; i < prefixes.length; i++) {
-        const prefix = prefixes[i]
-        for (let j = 0; j < alphabetUppercase.length; j++) {
-            if (linkHintLetters.length < numLinkHints) {
-                const letter = alphabetUppercase[j];
-                if (prefix === '') {
-                    if (!prefixes.contains(letter)) {
-                        linkHintLetters.push(letter);
-                    }
-                } else {
-                    linkHintLetters.push(prefix + letter)
-                }
-            } else {
-                break;
-            }
-        }
-    }
-
-    return linkHintLetters;
 }
 
 export function getMDHintLinks(content: string, offset: number, letters: string): SourceLinkHint[] {
