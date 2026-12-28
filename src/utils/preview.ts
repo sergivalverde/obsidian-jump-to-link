@@ -1,13 +1,14 @@
-import {LinkHintType, PreviewLinkHint} from "../../types";
-import {getLinkHintLetters} from "./common";
+import {LinkHintType, PreviewLinkHint, TextHint} from "../../types";
+import {getLinkHintLetters} from "./hints";
+import {isCoveredByOtherPane} from "./visible";
 
 export function getPreviewLinkHints(previewViewEl: HTMLElement, letters: string ): PreviewLinkHint[] {
-    const anchorEls = previewViewEl.querySelectorAll('a, .metadata-link-inner');
+    const anchorEls = previewViewEl.querySelectorAll<HTMLAnchorElement>('a, .metadata-link-inner');
     const embedEls = previewViewEl.querySelectorAll('.internal-embed');
 
     const linkHints: PreviewLinkHint[] = [];
     anchorEls.forEach((anchorEl, _i) => {
-        if (checkIsPreviewElOnScreen(previewViewEl, anchorEl)) {
+        if (!isPreviewElOnScreen(previewViewEl, anchorEl)) {
             return
         }
 
@@ -47,7 +48,7 @@ export function getPreviewLinkHints(previewViewEl: HTMLElement, letters: string 
         const linkEl = embedEl.querySelector('.markdown-embed-link') as HTMLElement;
 
         if (linkText && linkEl) {
-            if (checkIsPreviewElOnScreen(previewViewEl, linkEl)) {
+            if (!isPreviewElOnScreen(previewViewEl, linkEl)) {
                 return
             }
 
@@ -101,9 +102,74 @@ export function getPreviewLinkHints(previewViewEl: HTMLElement, letters: string 
     return sortedLinkHints;
 }
 
-export function checkIsPreviewElOnScreen(parent: HTMLElement, el: HTMLElement) {
-    el = el.closest('[data-view-type="table"], table') || el;
-    return el.offsetTop < parent.scrollTop || el.offsetTop > parent.scrollTop + parent.offsetHeight
+/** True when the element shows inside the pane. Sizes on screen, so scroll, tables and nested blocks do not matter. */
+export function isPreviewElOnScreen(parent: HTMLElement, el: HTMLElement) {
+    const rect = el.getClientRects()[0];
+    return !!rect && isRectOnScreen(parent, rect);
+}
+
+function isRectOnScreen(parent: HTMLElement, rect: DOMRect) {
+    const pane = parent.getBoundingClientRect();
+    const middle = (rect.top + rect.bottom) / 2;
+    return middle >= pane.top && rect.top <= pane.bottom && rect.left >= pane.left - 1 && rect.left <= pane.right
+        && !isCoveredByOtherPane(parent, rect.left + 1, middle);
+}
+
+/** The properties block (and its hidden source) and buttons are controls, not text to jump to */
+const NOT_NOTE_TEXT = '.metadata-container, .frontmatter, button, style, script';
+
+/** Find the words that match in the text of a note in reading mode */
+export function getPreviewTextHints(previewViewEl: HTMLElement, regexp: string, caseSensitive: boolean): TextHint[] {
+    const doc = previewViewEl.ownerDocument;
+    const pane = previewViewEl.getBoundingClientRect();
+    const hints: TextHint[] = [];
+    const walker = doc.createTreeWalker(previewViewEl, NodeFilter.SHOW_TEXT);
+
+    while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.parentElement.closest(NOT_NOTE_TEXT)) continue;
+        const whole = doc.createRange();
+        whole.selectNodeContents(node);
+        const box = whole.getBoundingClientRect();
+        if (box.height === 0 || box.bottom < pane.top || box.top > pane.bottom) continue;
+
+        const search = new RegExp(regexp, caseSensitive ? 'g' : 'ig');
+        let result;
+        while ((result = search.exec(node.textContent))) {
+            if (result[0] === '') {
+                search.lastIndex++;
+                continue;
+            }
+            const range = doc.createRange();
+            range.setStart(node, result.index);
+            range.setEnd(node, result.index + result[0].length);
+            const rect = range.getClientRects()[0];
+            if (rect && isRectOnScreen(previewViewEl, rect)) {
+                hints.push({ letter: '', type: 'regex', linkText: result[0], range });
+            }
+        }
+    }
+
+    return hints;
+}
+
+/** Draw labels over words. They go next to the text, not inside it: a change in the text would break the ranges. */
+export function displayTextPopovers(previewViewEl: HTMLElement, hints: TextHint[]): HTMLElement[] {
+    const elements = hints.map(hint => {
+        const el = previewViewEl.createEl('span', { text: hint.letter, cls: ['jl', 'jl-' + hint.type, 'popover'] });
+        el.style.top = '0px';
+        el.style.left = '0px';
+        return el;
+    });
+    if (!elements.length) return elements;
+
+    const origin = elements[0].getBoundingClientRect();
+    const rects = hints.map(hint => hint.range.getClientRects()[0]);
+    elements.forEach((el, i) => {
+        el.style.top = `${rects[i].top - origin.top - 4}px`;
+        el.style.left = `${rects[i].left - origin.left}px`;
+    });
+    return elements;
 }
 
 export function displayPreviewPopovers(linkHints: PreviewLinkHint[]): HTMLElement[] {

@@ -1,6 +1,6 @@
 import {Editor} from "codemirror";
 import {Processor, SourceLinkHint} from "../../types";
-import {displaySourcePopovers, getVisibleLineText} from "../utils/common";
+import {getVisibleLineText} from "../utils/common";
 import {extractRegexpBlocks} from "../utils/regexp";
 
 export default class LegacyRegexpProcessor implements Processor {
@@ -18,10 +18,7 @@ export default class LegacyRegexpProcessor implements Processor {
 
     public init(): SourceLinkHint[] {
         const [content, offset] = this.getVisibleContent();
-        const links = this.getLinks(content, offset);
-
-        this.display(links);
-        return links;
+        return this.getLinks(content, offset);
     }
 
     private getVisibleContent(): [string, number] {
@@ -34,10 +31,5 @@ export default class LegacyRegexpProcessor implements Processor {
     private getLinks(content: string, offset: number): SourceLinkHint[] {
         const { regexp, letters } = this
         return extractRegexpBlocks(content, offset, regexp, letters, this.caseSensitive);
-    }
-
-    private display(links: SourceLinkHint[]): void {
-        const { cmEditor } = this
-        displaySourcePopovers(cmEditor, links);
     }
 }

@@ -1,4 +1,4 @@
-import {getLinkHintLetters} from "./common";
+import {getLinkHintLetters} from "./hints";
 import {SourceLinkHint} from "../../types";
 
 export function extractRegexpBlocks(content: string, offset: number, regexp: string, letters: string, caseSensitive: boolean) {

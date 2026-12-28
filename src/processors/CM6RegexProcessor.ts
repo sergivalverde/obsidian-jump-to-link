@@ -1,7 +1,8 @@
 import CM6LinkProcessor from "./CM6LinkProcessor";
-import {Processor} from "../../types";
+import {Processor, SourceLinkHint} from "../../types";
 import {EditorView} from "@codemirror/view";
 import {extractRegexpBlocks} from "../utils/regexp";
+import {getRenderedText} from "../utils/visible";
 
 export default class CM6RegexProcessor extends CM6LinkProcessor implements Processor {
     regexp: string;
@@ -12,9 +13,9 @@ export default class CM6RegexProcessor extends CM6LinkProcessor implements Proce
         this.caseSensitive = caseSensitive;
     }
 
-    init() {
+    init(): SourceLinkHint[] {
         const { letters, regexp } = this;
-        const { index, content } = this.getVisibleLines();
-        return extractRegexpBlocks(content, index, regexp, letters, this.caseSensitive);
+        const { index, content } = getRenderedText(this.cmEditor);
+        return this.onlyVisible(extractRegexpBlocks(content, index, regexp, letters, this.caseSensitive));
     }
 }

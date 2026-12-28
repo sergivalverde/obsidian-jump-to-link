@@ -1,5 +1,7 @@
 import {Editor} from "codemirror";
 import {SourceLinkHint} from "../../types";
+import {getLinkHintLetters} from "./hints";
+import {findMDLinks} from "./links";
 
 /**
  * Get only visible content
@@ -16,91 +18,12 @@ export function getVisibleLineText(cmEditor: Editor): { indOffset: number, strs:
     return { indOffset, strs };
 }
 
-/**
- *
- * @param alphabet - Letters which used to produce hints
- * @param numLinkHints - Count of needed links
- */
-export function getLinkHintLetters(alphabet: string, numLinkHints: number): string[] {
-    const alphabetUppercase = alphabet.toUpperCase()
-
-    let prefixCount = Math.ceil((numLinkHints - alphabetUppercase.length) / (alphabetUppercase.length - 1))
-
-    // ensure 0 <= prefixCount <= alphabet.length
-    prefixCount = Math.max(prefixCount, 0);
-    prefixCount = Math.min(prefixCount, alphabetUppercase.length);
-
-    const prefixes = ['', ...Array.from(alphabetUppercase.slice(0, prefixCount))];
-
-    const linkHintLetters = []
-    for (let i = 0; i < prefixes.length; i++) {
-        const prefix = prefixes[i]
-        for (let j = 0; j < alphabetUppercase.length; j++) {
-            if (linkHintLetters.length < numLinkHints) {
-                const letter = alphabetUppercase[j];
-                if (prefix === '') {
-                    if (!prefixes.contains(letter)) {
-                        linkHintLetters.push(letter);
-                    }
-                } else {
-                    linkHintLetters.push(prefix + letter)
-                }
-            } else {
-                break;
-            }
-        }
-    }
-
-    return linkHintLetters;
-}
-
 export function getMDHintLinks(content: string, offset: number, letters: string): SourceLinkHint[] {
-    // expecting either [[Link]] or [[Link|Title]]
-    const regExInternal = /\[\[(.+?)(\|.+?)?]]/g;
-    // expecting [Title](../example.md)
-    const regExMdInternal = /\[[^\[\]]+?\]\(((\.\.|\w|\d).+?)\)/g;
-    // expecting [Title](file://link), [Title](https://link) or any other [Jira-123](jira://bla-bla) link
-    const regExExternal = /\[[^\[\]]+?\]\((.+?:\/\/.+?)\)/g;
-    // expecting http://hogehoge or https://hogehoge
-    const regExUrl = /( |\n|^)(https?:\/\/[^ \n]+)/g;
-
-    type IndexedLink = { index: number, type: 'internal' | 'external', linkText: string }
-    let indexes = new Set<number>()
-    let linksWithIndex: IndexedLink[] = [];
-    let regExResult;
-
-    const addLinkToArray = (link: IndexedLink) => {
-        if(indexes.has(link.index)) return
-        indexes.add(link.index)
-        linksWithIndex.push(link)
-    }
-
-    while(regExResult = regExInternal.exec(content)) {
-        const linkText = regExResult[1]?.trim();
-        addLinkToArray({ index: regExResult.index + offset, type: 'internal', linkText });
-    }
-
-    // External Link above internal, to prefer type external over interal in case of a dupe
-    while(regExResult = regExExternal.exec(content)) {
-        const linkText = regExResult[1];
-        addLinkToArray({ index: regExResult.index + offset, type: 'external', linkText })
-    }
-
-    while(regExResult = regExMdInternal.exec(content)) {
-        const linkText = regExResult[1];
-        addLinkToArray({ index: regExResult.index + offset, type: 'internal', linkText });
-    }
-
-    while(regExResult = regExUrl.exec(content)) {
-        const linkText = regExResult[2];
-        addLinkToArray({ index: regExResult.index + offset + 1, type: 'external', linkText })
-    }
-
+    const linksWithIndex = findMDLinks(content, offset);
     const linkHintLetters = getLinkHintLetters(letters, linksWithIndex.length);
 
     const linksWithLetter: SourceLinkHint[] = [];
     linksWithIndex
-        .sort((x,y) => x.index - y.index)
         .forEach((linkHint, i) => {
             linksWithLetter.push({ letter: linkHintLetters[i], ...linkHint});
         });
@@ -117,13 +40,17 @@ export function createWidgetElement(content: string, type: string) {
     return linkHintEl;
 }
 
-export function displaySourcePopovers(cmEditor: Editor, linkKeyMap: SourceLinkHint[]): void {
-    const drawWidget = (cmEditor: Editor, linkHint: SourceLinkHint) => {
+export function displaySourcePopovers(cmEditor: Editor, linkKeyMap: SourceLinkHint[]): HTMLElement[] {
+    const elements: HTMLElement[] = [];
+    const drawWidget = (cmEditor: Editor, linkHint: SourceLinkHint): HTMLElement => {
         const pos = cmEditor.posFromIndex(linkHint.index);
+        const el = createWidgetElement(linkHint.letter, linkHint.type);
         // the fourth parameter is undocumented. it specifies where the widget should be place
-        return (cmEditor as any).addWidget(pos, createWidgetElement(linkHint.letter, linkHint.type), false, 'over');
+        (cmEditor as any).addWidget(pos, el, false, 'over');
+        return el;
     }
 
-    linkKeyMap.forEach(x => drawWidget(cmEditor, x));
+    linkKeyMap.forEach(x => elements.push(drawWidget(cmEditor, x)));
+    return elements;
 }
 

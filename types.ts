@@ -4,13 +4,18 @@ export interface LinkHintBase {
 	letter: string;
 	type: LinkHintType;
 	linkText: string;
-	viewId?: string;  // Track which view this hint belongs to
+	linkElement?: HTMLElement;
 }
 
 export interface PreviewLinkHint extends LinkHintBase {
 	linkElement: HTMLElement
 	left: number;
 	top: number;
+}
+
+/** A word in reading mode. There is no editor there, so the target is a range of the page. */
+export interface TextHint extends LinkHintBase {
+	range: Range;
 }
 
 export interface SourceLinkHint extends LinkHintBase {
@@ -30,5 +35,5 @@ export class Settings {
 export class Processor {
 	letters: string;
 
-	public init: () => LinkHintBase[];
+	public init: () => any;
 }

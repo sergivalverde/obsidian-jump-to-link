@@ -1,4 +1,4 @@
-import {WidgetType} from "@codemirror/view";
+import {EditorView, WidgetType} from "@codemirror/view";
 
 export class MarkWidget extends WidgetType {
     constructor(readonly mark: string, readonly type: string, readonly matchedEventKey: string) {
@@ -9,11 +9,13 @@ export class MarkWidget extends WidgetType {
         return other.mark === this.mark && other.matchedEventKey == this.matchedEventKey;
     }
 
-    toDOM() {
-        const mark = activeDocument.createElement("span");
+    toDOM(view: EditorView) {
+        // The pane can be in a popout window, which has its own document
+        const doc = view.dom.ownerDocument;
+        const mark = doc.createElement("span");
         mark.innerText = this.mark;
 
-        const wrapper = activeDocument.createElement("div");
+        const wrapper = doc.createElement("div");
         wrapper.style.display = "inline-block";
         wrapper.style.position = "absolute";
         wrapper.classList.add('jl');

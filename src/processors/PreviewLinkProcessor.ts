@@ -1,5 +1,5 @@
 import {PreviewLinkHint} from "../../types";
-import {displayPreviewPopovers, getPreviewLinkHints} from "../utils/preview";
+import {getPreviewLinkHints} from "../utils/preview";
 
 export default class PreviewLinkProcessor {
     view: HTMLElement;
@@ -12,8 +12,6 @@ export default class PreviewLinkProcessor {
 
     public init(): PreviewLinkHint[] {
         const { view, alphabet } = this
-        const links = getPreviewLinkHints(view, alphabet);
-        displayPreviewPopovers(links);
-        return links;
+        return getPreviewLinkHints(view, alphabet);
     }
 }
