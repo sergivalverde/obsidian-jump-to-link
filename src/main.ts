@@ -5,7 +5,8 @@ import {EditorView, ViewPlugin} from "@codemirror/view";
 import {LinkHintBase, PreviewLinkHint, Settings, SourceLinkHint, TextHint} from 'types';
 import {MarkPlugin} from "./cm6-widget/MarkPlugin";
 import {displaySourcePopovers} from "./utils/common";
-import {assignLetters, matchTyped} from "./utils/hints";
+import {assignLetters} from "./utils/hints";
+import {GRACE_AFTER_JUMP, GRACE_AFTER_WRONG_KEY, KeyPress, LabelKeys, writesText} from "./utils/labelKeys";
 import {displayPreviewPopovers, displayTextPopovers, getPreviewTextHints} from "./utils/preview";
 
 import CM6LinkProcessor from "./processors/CM6LinkProcessor";
@@ -44,6 +45,15 @@ interface PaneHints {
     sourceHints: SourceLinkHint[];
     /** Drawn over the words of a note in reading mode */
     textHints: TextHint[];
+}
+
+/** Each window counts time from its own start: use one clock for all */
+const now = () => performance.timeOrigin + performance.now();
+
+function toKeyPress(event: KeyboardEvent): KeyPress {
+    const { key, repeat, shiftKey, metaKey, ctrlKey, timeStamp } = event;
+    const { timeOrigin } = (event.view ?? window).performance;
+    return { key, repeat, shiftKey, metaKey, ctrlKey, time: timeOrigin + timeStamp };
 }
 
 export default class JumpToLink extends Plugin {
@@ -287,6 +297,9 @@ export default class JumpToLink extends Plugin {
         this.stopListening?.();
         const docs = new Set<Document>([document, activeDocument, ...this.panes.map(({ view }) => view.containerEl.ownerDocument)]);
         docs.forEach(doc => {
+            // A web page inside a pane keeps its keys: this document would not get them
+            const focused = doc.activeElement;
+            if (focused && ['IFRAME', 'WEBVIEW'].includes(focused.tagName)) (focused as HTMLElement).blur();
             doc.addEventListener('keydown', onKeyDown, { capture: true });
             doc.addEventListener('click', onClick, { capture: true });
         });
@@ -325,6 +338,8 @@ export default class JumpToLink extends Plugin {
             event.stopPropagation();
             event.stopImmediatePropagation();
 
+            if (event.repeat) return;
+
             // handle Escape to reject the mode
             if (event.key === 'Escape') {
                 stop();
@@ -345,6 +360,12 @@ export default class JumpToLink extends Plugin {
 
                 stop();
                 this.handleJumpToRegex(stringToSearch, this.settings.lightspeedCaseSensitive);
+                if (!this.isLinkHintActive) {
+                    // No match, or one match and a jump: the user can still be typing
+                    const keys = new LabelKeys([]);
+                    keys.close(event.key, now() + GRACE_AFTER_JUMP);
+                    this.listenForLabels(keys);
+                }
             }
         };
 
@@ -414,6 +435,10 @@ export default class JumpToLink extends Plugin {
     /** Remove the labels of all panes and give the keyboard back */
     cancel() {
         this.stopListening?.();
+        this.clearLabels();
+    }
+
+    clearLabels() {
         this.popovers.forEach(({ el }) => el.remove());
         this.popovers = [];
         this.updateAllMarks(marks => marks.clean());
@@ -431,11 +456,17 @@ export default class JumpToLink extends Plugin {
     }
 
     handleActions(linkHints: LinkHintBase[], paneOfHint: Map<LinkHintBase, Pane>): void {
-        let typed = '';
-        let heldShiftKey = false;
+        this.listenForLabels(new LabelKeys(linkHints), paneOfHint);
+        this.isLinkHintActive = true;
+    }
 
+    /** Listens past the end of the labels, so that a late key of a label does not get into a note: see LabelKeys */
+    listenForLabels(keys: LabelKeys<LinkHintBase>, paneOfHint?: Map<LinkHintBase, Pane>) {
         const handleKeyDown = (event: KeyboardEvent): void => {
-            if (['Shift', 'Control', 'CapsLock', 'ScrollLock', 'GroupNext', 'Meta'].includes(event.key)) {
+            const action = keys.press(toKeyPress(event));
+            if (action.type === 'pass') return;
+            if (action.type === 'done') {
+                this.stopListening?.();
                 return;
             }
 
@@ -443,21 +474,24 @@ export default class JumpToLink extends Plugin {
             event.stopPropagation();
             event.stopImmediatePropagation();
 
-            typed += event.key.toUpperCase();
-            heldShiftKey = heldShiftKey || event.shiftKey;
-
-            const { match, rest } = matchTyped(linkHints, typed);
-            if (!match && rest.length) {
-                this.filterHints(typed);
-                return;
+            switch (action.type) {
+                case 'filter':
+                    this.filterHints(action.typed);
+                    break;
+                case 'jump':
+                    this.clearLabels();
+                    this.handleHotkey(action.shiftKey, action.hint, paneOfHint.get(action.hint));
+                    keys.close(event.key, now() + GRACE_AFTER_JUMP);
+                    break;
+                case 'close':
+                    this.clearLabels();
+                    // Escape is on purpose: the user can type at once
+                    keys.close(event.key, writesText(event) ? now() + GRACE_AFTER_WRONG_KEY : 0);
+                    break;
             }
-
-            this.cancel();
-            match && this.handleHotkey(heldShiftKey, match, paneOfHint.get(match));
         };
 
         this.listen(handleKeyDown, () => this.cancel());
-        this.isLinkHintActive = true;
     }
 
     /**

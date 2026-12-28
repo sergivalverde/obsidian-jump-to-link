@@ -37,9 +37,3 @@ export function assignLetters<T extends { letter: string }>(hints: T[], alphabet
         return !!hint.letter;
     });
 }
-
-/** Hints that are still possible after the user typed `typed`. One hint with that exact label is a match. */
-export function matchTyped<T extends { letter: string }>(hints: T[], typed: string): { match?: T, rest: T[] } {
-    const rest = typed ? hints.filter(hint => hint.letter.startsWith(typed.toUpperCase())) : hints;
-    return { match: rest.find(hint => hint.letter === typed.toUpperCase()), rest };
-}

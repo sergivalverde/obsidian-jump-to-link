@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assignLetters, getLinkHintLetters, matchTyped } from '../src/utils/hints.ts';
+import { assignLetters, getLinkHintLetters } from '../src/utils/hints.ts';
 
 const DEFAULT = 'sadfjklewcmpgh';
 
@@ -51,14 +51,4 @@ test('assignLetters labels in order and leaves out hints with no label', () => {
     assert.deepEqual(assignLetters(hints, 'xyz').map(h => h.letter), ['X', 'Y', 'Z']);
     assert.deepEqual(assignLetters(hints, 'x').map(h => h.id), [1]);
     assert.equal(hints[2].letter, undefined);
-});
-
-test('matchTyped: match, prefix, miss', () => {
-    const hints = ['A', 'SA', 'SDA', 'SDB'].map(letter => ({ letter }));
-    assert.equal(matchTyped(hints, 'a').match, hints[0]);
-    assert.deepEqual(matchTyped(hints, 'S'), { match: undefined, rest: hints.slice(1) });
-    assert.deepEqual(matchTyped(hints, 'SD').rest, hints.slice(2));
-    assert.equal(matchTyped(hints, 'SDB').match, hints[3]);
-    assert.deepEqual(matchTyped(hints, 'ESCAPE'), { match: undefined, rest: [] });
-    assert.deepEqual(matchTyped(hints, 'SESCAPE'), { match: undefined, rest: [] });
 });

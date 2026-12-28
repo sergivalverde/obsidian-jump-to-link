@@ -6,7 +6,7 @@ import {
 } from "@codemirror/view";
 import { MarkWidget } from "./MarkWidget";
 import {SourceLinkHint} from "../../types";
-import {matchTyped} from "../utils/hints";
+import {matchTyped} from "../utils/labelKeys";
 
 export class MarkPlugin {
     decorations: DecorationSet;
