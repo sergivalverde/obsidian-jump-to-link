@@ -13,6 +13,11 @@ export interface PreviewLinkHint extends LinkHintBase {
 	top: number;
 }
 
+/** A word in reading mode. There is no editor there, so the target is a range of the page. */
+export interface TextHint extends LinkHintBase {
+	range: Range;
+}
+
 export interface SourceLinkHint extends LinkHintBase {
 	index: number
 }

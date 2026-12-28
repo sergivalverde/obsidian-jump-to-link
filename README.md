@@ -20,7 +20,7 @@ The three commands put labels on every note that shows on screen: splits, an ope
 - Hidden tabs, collapsed sidebars and text that is not on screen get no labels.
 - `Escape`, a key that is not a label, or a click removes the labels in all panes.
 - A selection (`Shift`, or vim visual mode) stays in one pane. If the target is in another pane, only the cursor moves.
-- `Jump to Anywhere` and `Lightspeed` do not label notes in reading mode, because there is no cursor there. `Jump to Link` does.
+- A note in reading mode has no cursor. There, `Jump to Anywhere` and `Lightspeed` select the word, and the keyboard goes to that pane.
 - Do not enable this plugin and the original `Jump to link` with the same hotkeys: only one of them gets the key.
 
 ### Settings

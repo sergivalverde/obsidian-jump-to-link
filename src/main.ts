@@ -2,11 +2,11 @@ import {App, MarkdownView, Plugin, PluginSettingTab, Setting, View, WorkspaceLea
 import {Editor} from 'codemirror';
 import {EditorSelection} from "@codemirror/state";
 import {EditorView, ViewPlugin} from "@codemirror/view";
-import {LinkHintBase, PreviewLinkHint, Settings, SourceLinkHint} from 'types';
+import {LinkHintBase, PreviewLinkHint, Settings, SourceLinkHint, TextHint} from 'types';
 import {MarkPlugin} from "./cm6-widget/MarkPlugin";
 import {displaySourcePopovers} from "./utils/common";
 import {assignLetters, matchTyped} from "./utils/hints";
-import {displayPreviewPopovers} from "./utils/preview";
+import {displayPreviewPopovers, displayTextPopovers, getPreviewTextHints} from "./utils/preview";
 
 import CM6LinkProcessor from "./processors/CM6LinkProcessor";
 import CM6RegexProcessor from "./processors/CM6RegexProcessor";
@@ -42,6 +42,8 @@ interface PaneHints {
     previewHints: PreviewLinkHint[];
     /** Drawn inside the editor */
     sourceHints: SourceLinkHint[];
+    /** Drawn over the words of a note in reading mode */
+    textHints: TextHint[];
 }
 
 export default class JumpToLink extends Plugin {
@@ -162,6 +164,10 @@ export default class JumpToLink extends Plugin {
         }
     }
 
+    getPreviewEl(view: MarkdownView): HTMLElement {
+        return (view as any).previewMode.containerEl.querySelector('div.markdown-preview-view');
+    }
+
     handleJumpToLink = () => {
         const {settings: {letters} } = this
 
@@ -175,8 +181,7 @@ export default class JumpToLink extends Plugin {
                     return { previewHints, sourceHints };
                 }
                 case VIEW_MODE.PREVIEW: {
-                    const previewViewEl: HTMLElement = (view as any).previewMode.containerEl.querySelector('div.markdown-preview-view');
-                    return { previewHints: new PreviewLinkProcessor(previewViewEl, letters).init() };
+                    return { previewHints: new PreviewLinkProcessor(this.getPreviewEl(view), letters).init() };
                 }
                 case VIEW_MODE.SOURCE:
                     return { sourceHints: new CM6LinkProcessor(cmEditor as EditorView, letters).init() };
@@ -192,7 +197,7 @@ export default class JumpToLink extends Plugin {
         const {settings: {letters, jumpToAnywhereRegex}} = this
         const whatToLookAt = stringToSearch || jumpToAnywhereRegex;
 
-        this.showHints(({ mode, cmEditor }) => {
+        this.showHints(({ view, mode, cmEditor }) => {
             switch (mode) {
                 case VIEW_MODE.SOURCE:
                 case VIEW_MODE.LIVE_PREVIEW:
@@ -200,8 +205,7 @@ export default class JumpToLink extends Plugin {
                 case VIEW_MODE.LEGACY:
                     return { sourceHints: new LegacyRegexpProcessor(cmEditor as Editor, whatToLookAt, letters, caseSensitive).init() };
                 case VIEW_MODE.PREVIEW:
-                    // Reading mode has no cursor to move
-                    return {};
+                    return { textHints: getPreviewTextHints(this.getPreviewEl(view), whatToLookAt, caseSensitive) };
             }
         });
     }
@@ -218,12 +222,12 @@ export default class JumpToLink extends Plugin {
                 // One pane that fails must not stop the others
                 console.error('Jump to link: can not read pane', pane.view.file?.path, e);
             }
-            return { pane, previewHints: hints.previewHints ?? [], sourceHints: hints.sourceHints ?? [] };
+            return { pane, previewHints: hints.previewHints ?? [], sourceHints: hints.sourceHints ?? [], textHints: hints.textHints ?? [] };
         });
 
         const paneOfHint = new Map<LinkHintBase, Pane>();
-        paneHints.forEach(({ pane, previewHints, sourceHints }) => {
-            [...previewHints, ...sourceHints].forEach(hint => paneOfHint.set(hint, pane));
+        paneHints.forEach(({ pane, previewHints, sourceHints, textHints }) => {
+            [...previewHints, ...sourceHints, ...textHints].forEach(hint => paneOfHint.set(hint, pane));
         });
 
         const linkHints = assignLetters(Array.from(paneOfHint.keys()), letters);
@@ -240,7 +244,7 @@ export default class JumpToLink extends Plugin {
         this.handleActions(linkHints, paneOfHint);
     }
 
-    drawHints({ pane: { mode, cmEditor }, previewHints, sourceHints }: PaneHints) {
+    drawHints({ pane: { view, mode, cmEditor }, previewHints, sourceHints, textHints }: PaneHints) {
         const preview = previewHints.filter(hint => hint.letter);
         const source = sourceHints.filter(hint => hint.letter);
 
@@ -248,6 +252,10 @@ export default class JumpToLink extends Plugin {
             elements.forEach((el, i) => this.popovers.push({ letter: hints[i].letter, el }));
 
         track(preview, displayPreviewPopovers(preview));
+        if (textHints.length) {
+            const text = textHints.filter(hint => hint.letter);
+            track(text, displayTextPopovers(this.getPreviewEl(view), text));
+        }
         if (mode === VIEW_MODE.LEGACY) {
             track(source, displaySourcePopovers(cmEditor as Editor, source));
         } else if (source.length) {
@@ -295,8 +303,9 @@ export default class JumpToLink extends Plugin {
     handleLightspeedJump() {
         // this element doesn't exist in cm5/has a different class, so lightspeed will not work in cm5
         const containers = this.panes
-            .filter(({ mode }) => mode === VIEW_MODE.SOURCE || mode === VIEW_MODE.LIVE_PREVIEW)
-            .map(({ view }) => view.contentEl.querySelector<HTMLElement>('.cm-contentContainer'))
+            .map(({ view, mode }) => mode === VIEW_MODE.PREVIEW
+                ? this.getPreviewEl(view)
+                : view.contentEl.querySelector<HTMLElement>('.cm-contentContainer'))
             .filter(el => el)
             .map(el => ({ el, color: el.style.color }));
 
@@ -367,6 +376,8 @@ export default class JumpToLink extends Plugin {
             }
         } else if (link.type === 'external') {
             window.open(link.linkText);
+        } else if (pane.mode === VIEW_MODE.PREVIEW) {
+            this.selectText((link as TextHint).range, isSamePane && heldShiftKey);
         } else {
             const { index } = link as SourceLinkHint;
             const editor = pane.cmEditor;
@@ -386,6 +397,17 @@ export default class JumpToLink extends Plugin {
             } else {
                 editor.setCursor(editor.posFromIndex(index));
             }
+        }
+    }
+
+    /** Reading mode has no cursor: select the word, or extend the selection up to it */
+    selectText(range: Range, extend: boolean) {
+        const selection = range.startContainer.ownerDocument.getSelection();
+        if (extend && selection.rangeCount) {
+            selection.extend(range.endContainer, range.endOffset);
+        } else {
+            selection.removeAllRanges();
+            selection.addRange(range);
         }
     }
 
