@@ -1,6 +1,6 @@
 import {Processor, SourceLinkHint} from "../../types";
 import {Editor} from "codemirror";
-import {displaySourcePopovers, getMDHintLinks, getVisibleLineText} from "../utils/common";
+import {getMDHintLinks, getVisibleLineText} from "../utils/common";
 
 export default class LegacySourceLinkProcessor implements Processor {
     cmEditor: Editor;
@@ -11,13 +11,9 @@ export default class LegacySourceLinkProcessor implements Processor {
         this.letters = alphabet;
     }
 
-    public init() {
+    public init(): SourceLinkHint[] {
         const { cmEditor } = this;
-
-        const linkHints = this.getSourceLinkHints(cmEditor);
-        displaySourcePopovers(cmEditor, linkHints);
-
-        return linkHints;
+        return this.getSourceLinkHints(cmEditor);
     }
 
     private getSourceLinkHints = (cmEditor: Editor): SourceLinkHint[] => {

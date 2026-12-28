@@ -117,13 +117,17 @@ export function createWidgetElement(content: string, type: string) {
     return linkHintEl;
 }
 
-export function displaySourcePopovers(cmEditor: Editor, linkKeyMap: SourceLinkHint[]): void {
-    const drawWidget = (cmEditor: Editor, linkHint: SourceLinkHint) => {
+export function displaySourcePopovers(cmEditor: Editor, linkKeyMap: SourceLinkHint[]): HTMLElement[] {
+    const elements: HTMLElement[] = [];
+    const drawWidget = (cmEditor: Editor, linkHint: SourceLinkHint): HTMLElement => {
         const pos = cmEditor.posFromIndex(linkHint.index);
+        const el = createWidgetElement(linkHint.letter, linkHint.type);
         // the fourth parameter is undocumented. it specifies where the widget should be place
-        return (cmEditor as any).addWidget(pos, createWidgetElement(linkHint.letter, linkHint.type), false, 'over');
+        (cmEditor as any).addWidget(pos, el, false, 'over');
+        return el;
     }
 
-    linkKeyMap.forEach(x => drawWidget(cmEditor, x));
+    linkKeyMap.forEach(x => elements.push(drawWidget(cmEditor, x)));
+    return elements;
 }
 

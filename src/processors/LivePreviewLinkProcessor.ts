@@ -1,8 +1,8 @@
 import {PreviewLinkHint, SourceLinkHint} from "../../types";
 import {EditorView} from "@codemirror/view";
-import {displayPreviewPopovers, getPreviewLinkHints} from "../utils/preview";
+import {getPreviewLinkHints} from "../utils/preview";
 
-import {getLinkHintLetters, getMDHintLinks} from "../utils/common";
+import {getMDHintLinks} from "../utils/common";
 
 export default class LivePreviewLinkProcessor {
     view: HTMLElement;
@@ -15,15 +15,11 @@ export default class LivePreviewLinkProcessor {
         this.alphabet = alphabet;
     }
 
-    public init(): [PreviewLinkHint[],SourceLinkHint[],HTMLElement[]] {
+    public init(): [PreviewLinkHint[], SourceLinkHint[]] {
         const { view, alphabet } = this
-        const links = getPreviewLinkHints(view, alphabet);
+        const previewLinks = getPreviewLinkHints(view, alphabet);
         const sourceLinks = this.getSourceLinkHints();
-        const linkHintLetters = getLinkHintLetters(alphabet, links.length + sourceLinks.length);
-        const linksRemapped = links.map((link, idx) => ({...link, letter: linkHintLetters[idx]})).filter(link => link.letter)
-        const sourceLinksRemapped = sourceLinks.map((link, idx) => ({...link, letter: linkHintLetters[idx + links.length]})).filter(link => link.letter)
-        const linkHintHtmlElements = displayPreviewPopovers(linksRemapped);
-        return [linksRemapped, sourceLinksRemapped, linkHintHtmlElements];
+        return [previewLinks, sourceLinks];
     }
 
     public getVisibleLines() {

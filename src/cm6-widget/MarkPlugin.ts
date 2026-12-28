@@ -21,11 +21,13 @@ export class MarkPlugin {
     setLinks(links: SourceLinkHint[]) {
         this.links = links;
         this.matchedEventKey = undefined;
+        this.buildDecorations();
     }
 
     clean() {
         this.links = [];
         this.matchedEventKey = undefined;
+        this.decorations = Decoration.none;
     }
 
     filterWithEventKey(eventKey: string) {
@@ -36,21 +38,32 @@ export class MarkPlugin {
         });
 
         this.matchedEventKey = eventKey;
+        this.buildDecorations();
     }
 
     get visible() {
         return this.links.length > 0;
     }
 
-    update(_update: ViewUpdate) {
-        const widgets = this.links.map((x) =>
+    private buildDecorations() {
+        if (this.links.length === 0) {
+            this.decorations = Decoration.none;
+            return;
+        }
+
+        const sortedLinks = [...this.links].sort((a, b) => a.index - b.index);
+        const widgets = sortedLinks.map((x) =>
             Decoration.widget({
                 widget: new MarkWidget(x.letter, x.type, this.matchedEventKey),
                 side: 1,
             }).range(x.index)
         );
 
-        this.decorations = Decoration.set(widgets)
+        this.decorations = Decoration.set(widgets, true);
+    }
+
+    update(_update: ViewUpdate) {
+        this.buildDecorations();
     }
 }
 
